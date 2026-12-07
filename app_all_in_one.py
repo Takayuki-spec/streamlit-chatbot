@@ -1,6 +1,8 @@
 from openai import AzureOpenAI
 import streamlit as st
+from gtts import gTTS
 import base64
+import io
 import os
 
 azure_endpoint = os.environ["CHATBOT_AZURE_OPENAI_ENDPOINT"]
@@ -14,11 +16,18 @@ client = AzureOpenAI(
     api_version=api_version
 )
 
+def text_to_speech_bytes(english_text: str) -> bytes:
+    tts = gTTS(text=english_text, lang="en", tld="com")
+    audio_fp = io.BytesIO()
+    tts.write_to_fp(audio_fp)
+    audio_fp.seek(0)
+    return audio_fp.read()
+
 st.set_page_config(page_title="My AI Studio", page_icon="🤖")
 st.title("🤖 My AI アシスタント・スタジオ")
 
 # 3つの機能をタブで切り替え！
-tab1, tab2, tab3 = st.tabs(["🎭 キャラチャット", "📸 画像SNS生成", "🇺🇸 英会話レッスン"])
+tab1, tab2, tab3 = st.tabs(["🎭 キャラチャット", "📸 画像SNS生成", "🇺🇸 発音付き英会話"])
 
 # ==========================================
 # タブ1：キャラ切り替えチャット
@@ -95,7 +104,7 @@ with tab2:
                 st.markdown(res2.choices[0].message.content)
 
 # ==========================================
-# タブ3：英会話＆添削パートナー
+# タブ3：発音付き英会話＆添削パートナー
 # ==========================================
 with tab3:
     c1, c2 = st.columns(2)
@@ -113,24 +122,65 @@ with tab3:
 
     sys_en = f"""
     あなたは親切な英会話講師です。シチュエーションは「{scene}」、レベルは「{level}」です。
-    以下の3セクション構成で返答してください：
-    ### 💬 Partner's Reply（会話の返事＋日本語訳）
+    ユーザーがメッセージを送ったら、必ず1行目に「ENGLISH_REPLY: 」に続けて英語の返事だけを1〜2文で書き、
+    その下に以下の3セクション構成でわかりやすく解説してください。
+
+    ENGLISH_REPLY: （ここに英語の返事のみを記載）
+
+    ### 💬 Partner's Reply（日本語訳）
     ### ✍️ Better Expression（英文添削・より自然な表現）
     ### 💡 Next Hint（次に返せるフレーズ例＋日本語訳）
     """
 
     for chat in st.session_state.tab3_history:
         with st.chat_message(chat["role"]):
-            st.markdown(chat["content"])
+            if chat["role"] == "assistant" and "audio_bytes" in chat:
+                st.markdown(f"**🗣️ {chat['english_only']}**")
+                st.audio(chat["audio_bytes"], format="audio/mp3")
+                st.markdown(chat["body"])
+            else:
+                st.markdown(chat["content"])
 
     if prompt3 := st.chat_input("英語で話しかけてみよう...", key="input_tab3"):
         st.session_state.tab3_history.append({"role": "user", "content": prompt3})
         with st.chat_message("user"):
             st.markdown(prompt3)
         with st.chat_message("assistant"):
-            msgs_en = [{"role": "system", "content": sys_en}] + st.session_state.tab3_history
-            stream_en = client.chat.completions.create(
-                model=deployment_name, messages=msgs_en, temperature=0.7, stream=True
-            )
-            res3 = st.write_stream(stream_en)
-            st.session_state.tab3_history.append({"role": "assistant", "content": res3})
+            with st.spinner("先生が返事と音声を準備しています..."):
+                msgs_en = [{"role": "system", "content": sys_en}] + [
+                    {"role": m["role"], "content": m["content"]}
+                    for m in st.session_state.tab3_history
+                ]
+                res_en = client.chat.completions.create(
+                    model=deployment_name, messages=msgs_en, temperature=0.7
+                )
+                full_text = res_en.choices[0].message.content.strip()
+
+                lines = full_text.splitlines()
+                english_only = ""
+                body_lines = []
+                for line in lines:
+                    if line.startswith("ENGLISH_REPLY:"):
+                        english_only = line.replace("ENGLISH_REPLY:", "").strip()
+                    else:
+                        body_lines.append(line)
+                body_text = "\n".join(body_lines).strip()
+
+                if english_only:
+                    audio_bytes = text_to_speech_bytes(english_only)
+                    st.markdown(f"**🗣️ {english_only}**")
+                    st.audio(audio_bytes, format="audio/mp3")
+                    st.markdown(body_text)
+                    st.session_state.tab3_history.append({
+                        "role": "assistant",
+                        "content": full_text,
+                        "english_only": english_only,
+                        "audio_bytes": audio_bytes,
+                        "body": body_text
+                    })
+                else:
+                    st.markdown(full_text)
+                    st.session_state.tab3_history.append({
+                        "role": "assistant",
+                        "content": full_text
+                    })
